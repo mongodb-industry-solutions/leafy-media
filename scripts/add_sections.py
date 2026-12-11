@@ -7,7 +7,7 @@
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
 from openai import OpenAI
-import os, keyparams
+import ast, os, keyparams
 
 client = MongoClient(keyparams.MONGO_URI)
 dbName = keyparams.MONGO_DB_NAME
@@ -15,10 +15,33 @@ collectionName = "news"
 collection = client[dbName][collectionName]
 print(f"Using database: {dbName}")
 
-ai = OpenAI(
-    api_key=os.getenv("XAI_API_KEY"),
-    base_url="https://api.x.ai/v1",
-)
+# OpenAI models via the MongoDB AI Gateway (OPENAI_API_KEY / OPENAI_BASE_URL), like the app
+ai = OpenAI()
+SECTIONS_MODEL = os.environ.get('SECTIONS_MODEL', 'gpt-4o-mini')
+
+ALLOWED_SECTIONS = { "Automotive", "Business", "Careers & Work", "Culture", "Education",
+                     "Entertainment", "Environment", "Finance", "Health", "Lifestyle",
+                     "Politics", "Real Estate", "Science & Tech", "Sports", "Travel" }
+EXCLUSIVE_SECTIONS = { "Finance", "Business", "Science & Tech" }  # at most one of these
+
+
+def parse_sections(reply):
+    """Parse the model's Python-list reply safely and keep only allowed sections (max 3)."""
+    reply = reply.strip().removeprefix("```python").removeprefix("```").removesuffix("```").strip()
+    values = ast.literal_eval(reply)  # never eval() model output
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f"not a list: {reply[:80]}")
+    sections = []
+    for value in values:
+        value = value.strip() if isinstance(value, str) else None
+        if value not in ALLOWED_SECTIONS or value in sections:
+            continue
+        if value in EXCLUSIVE_SECTIONS and EXCLUSIVE_SECTIONS & set(sections):
+            continue  # the prompt allows only one of these; keep the first
+        sections.append(value)
+    if not sections:
+        raise ValueError(f"no allowed section in: {reply[:80]}")
+    return sections[:3]
 
 def detect_sections(text):
     prompt = f"""
@@ -58,7 +81,7 @@ def detect_sections(text):
     """
     try:
         response = ai.chat.completions.create(
-            model = "grok-3",
+            model = SECTIONS_MODEL,
             messages = [
                 { "role" : "system", "content" : "You are a helpful assistant." },
                 { "role" : "user", "content" : prompt }
@@ -77,10 +100,10 @@ try:
     #for doc in collection.find():
     for doc in collection.find({ "sections" : { "$exists" : False }}):
         try:
-            sections = detect_sections(doc['text'])
-            print(sections + " " + doc['title'])
+            sections = parse_sections(detect_sections(doc['text']))
+            print(f"{sections} {doc['title']}")
             collection.update_one({ "_id" : doc["_id"] },
-                                  { "$set" : { "sections" : eval(sections) }})
+                                  { "$set" : { "sections" : sections }})
         except Exception as e:
             print(e)
 
