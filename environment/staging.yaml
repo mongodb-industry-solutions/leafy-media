@@ -53,6 +53,9 @@ sidecarContainers:
       # MongoDB database name (used by cronjob scripts)
       - name: MONGODB_DB_NAME
         value: "1_media_demo"
+      # OpenAI models via the MongoDB AI Gateway (Grove service key "leafy-media" in OPENAI_API_KEY)
+      - name: OPENAI_BASE_URL
+        value: https://ai-gateway.corp.mongodb.com/openai/v1
       # OpenAI / Azure OpenAI
       - name: OPENAI_API_KEY
         valueFrom:

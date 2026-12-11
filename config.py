@@ -16,10 +16,9 @@ class Config:
     # Content directory for media files (images, audio, video)
     CONTENT_DIR = os.environ.get('CONTENT_DIR', '/app/content')
 
-    # currently supported LLMs
-    AVAILABLE_LLMS = { 'OpenAI GPT-3.5' : 'gpt-3.5-turbo',
-                       'OpenAI GPT-4'   : 'gpt-4-turbo',
-                       'OpenAI GPT-4o'  : 'gpt-4o' }
+    # currently supported LLMs (served through the MongoDB AI Gateway, see OPENAI_BASE_URL)
+    AVAILABLE_LLMS = { 'OpenAI GPT-4o mini' : 'gpt-4o-mini',
+                       'OpenAI GPT-4o'      : 'gpt-4o' }
     # log level
     LOG_LEVEL = logging.WARNING
 

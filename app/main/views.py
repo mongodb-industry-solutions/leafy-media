@@ -25,7 +25,8 @@ from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnableP
 from langchain_core.prompts import PromptTemplate, ChatPromptTemplate
 from langchain.chains.combine_documents.stuff import StuffDocumentsChain
 from langchain.chains.llm import LLMChain
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import ChatOpenAI
+from langchain_voyageai import VoyageAIEmbeddings
 from langchain_mongodb import MongoDBAtlasVectorSearch
 from langchain_mongodb.retrievers.hybrid_search import MongoDBAtlasHybridSearchRetriever
 from datetime import datetime, timedelta, timezone
@@ -41,6 +42,10 @@ LEAFY_MEDIA_AUTH = [ os.environ.get('LEAFY_MEDIA_AUTH_USERNAME', ''),
 
 DEFAULT_NEWS_COLLECTION = 'news'
 ALLOWED_NEWS_COLLECTIONS = { 'news', 'business_news' }
+
+# Article embeddings (the "embedding" field and "vector_index") are Voyage AI vectors.
+# Must match the model used by scripts/vectorize.py and scripts/reembed_voyage.py.
+EMBEDDING_MODEL = os.environ.get('VOYAGE_EMBEDDING_MODEL', 'voyage-4')
 
 # Note: mongo.db collections are accessed directly in functions (e.g., mongo.db.users)
 # This avoids module-level access before Flask app context is ready
@@ -170,7 +175,7 @@ def vector_search():
     """Build a VectorStore bound to the currently selected news collection."""
     return MongoDBAtlasVectorSearch(
         collection = mongo.db[read_collection_from_session()],
-        embedding = OpenAIEmbeddings(disallowed_special=()),
+        embedding = VoyageAIEmbeddings(model=EMBEDDING_MODEL),
         index_name = "vector_index"
     )
 
@@ -207,7 +212,7 @@ def calculate_keywords(doc: dict) -> list[str]:
     response = requests.post(service_url,
                              auth = HTTPBasicAuth(LEAFY_MEDIA_AUTH[0], LEAFY_MEDIA_AUTH[1]),
                              json = { "text" : doc['text'],
-                                      "llm" : app.config['AVAILABLE_LLMS']['OpenAI GPT-3.5'] })
+                                      "llm" : app.config['AVAILABLE_LLMS']['OpenAI GPT-4o mini'] })
     try:
         keywords = response.json()['keywords']
     except Exception as e:

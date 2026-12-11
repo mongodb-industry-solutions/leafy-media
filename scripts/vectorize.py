@@ -5,11 +5,7 @@
 # Author: Benjamin Lorenz <benjamin.lorenz@mongodb.com>
 
 from pymongo import MongoClient
-from pymongo.errors import DuplicateKeyError
-from openai import OpenAI
-from langchain_community.vectorstores import MongoDBAtlasVectorSearch
-from langchain_openai import OpenAIEmbeddings
-import sys, keyparams
+import os, sys, voyageai, keyparams
 
 client = MongoClient(keyparams.MONGO_URI)
 dbName = keyparams.MONGO_DB_NAME
@@ -17,14 +13,18 @@ collectionName = "news"
 collection = client[dbName][collectionName]
 print(f"Using database: {dbName}")
 
-openai = OpenAI(api_key=keyparams.openai_api_key)
-def generate_openai_embeddings(text: str) -> list[float]:
-    response = openai.embeddings.create(model="text-embedding-ada-002", input=text)
-    return response.data[0].embedding
+# Must match EMBEDDING_MODEL in app/main/views.py and the "vector_index" definition
+EMBEDDING_MODEL = os.environ.get('VOYAGE_EMBEDDING_MODEL', 'voyage-4')
+voyage = voyageai.Client()  # reads VOYAGE_API_KEY
+
+def generate_embedding(text: str) -> list[float]:
+    response = voyage.embed([text], model=EMBEDDING_MODEL, input_type="document", truncation=True)
+    return response.embeddings[0]
 
 process_all = len(sys.argv) > 1 and sys.argv[1].lower() == "all"
 
 i = 0
+failed = 0
 try:
     if process_all:
         docs = collection.find()
@@ -36,17 +36,22 @@ try:
         if i % 50 == 0:
             print("\n" + str(i))
         try:
-            embedding = generate_openai_embeddings(doc['text'])
+            embedding = generate_embedding(doc['text'])
         except Exception as e:
+            # keep the article: it has no "embedding" yet, so the next run retries it
+            failed += 1
             print("e", end="", flush=True)
-            if not process_all:
-                collection.delete_one({ "_id" : doc["_id"] })
+            if failed == 1:
+                print(f"\nFirst embedding error: {e}", flush=True)
             continue
         collection.update_one({ "_id" : doc["_id"] },
-                              { "$set" : { "embedding" : embedding }})
+                              { "$set" : { "embedding" : embedding,
+                                           "embedding_model" : EMBEDDING_MODEL }})
         print(".", end="", flush=True)
 except Exception as e:
     print(e)
     exit(1)
 
 print("")
+if failed:
+    print(f"{failed} document(s) could not be embedded and will be retried on the next run")

@@ -48,6 +48,9 @@ sidecarContainers:
       # Scheduled content jobs (enabled by default in production)
       - name: ENABLE_CONTENT_JOBS
         value: "true"
+      # OpenAI models via the MongoDB AI Gateway (Grove service key "leafy-media" in OPENAI_API_KEY)
+      - name: OPENAI_BASE_URL
+        value: https://ai-gateway.corp.mongodb.com/openai/v1
       # OpenAI / Azure OpenAI
       - name: OPENAI_API_KEY
         valueFrom:
