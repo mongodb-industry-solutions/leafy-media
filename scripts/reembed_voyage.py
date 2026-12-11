@@ -13,6 +13,9 @@
 #              interrupted switch is completed by re-running the script. Search is degraded
 #              while Atlas rebuilds vector_index for the new dimensions.
 # Articles without text are embedded by title; articles with neither lose their old vector.
+# Staging writes and the switch are guarded by the article's content (a fingerprint is stored
+# with each staged vector), so an article edited during the migration never gets a vector of
+# its old text; it stays pending and is reported, and a re-run embeds it.
 # Safe to re-run: documents already on EMBEDDING_MODEL (field "embedding_model") are skipped.
 # Exits non-zero when a phase is incomplete or the indexes do not become queryable.
 #
@@ -73,18 +76,33 @@ def ensure_indexes(collection):
 
 
 def source_text(doc):
-    return doc.get('text') or doc.get('title')  # articles without text are embedded by title
+    # articles without text are embedded by title (same rule as SOURCE_EXPR below)
+    text = doc.get('text')
+    return text if isinstance(text, str) and text else doc.get('title')
+
+
+# Server-side equivalent of source_text(), and a fingerprint of it. The fingerprint is stored
+# with the staged vector so the switch can tell whether the article changed since it was embedded.
+SOURCE_EXPR = { "$cond": [ { "$and": [ { "$eq": [ { "$type": "$text" }, "string" ] },
+                                       { "$ne": [ "$text", "" ] } ] },
+                           "$text", "$title" ] }
+SOURCE_FINGERPRINT = { "$toHashedIndexKey": SOURCE_EXPR }
 
 
 def flush(collection, batch):
     texts = [ source_text(d) for d in batch ]
     vectors = voyage.embed(texts, model=EMBEDDING_MODEL, input_type="document",
                            truncation=True).embeddings
-    collection.bulk_write([
-        UpdateOne({ "_id": d["_id"] },
-                  { "$set": { "embedding_next": v, "embedding_next_model": EMBEDDING_MODEL } })
+    # Only stage a vector if the article still has the text/title it was embedded from and has
+    # not been re-embedded meanwhile (e.g. by vectorize.py); otherwise it stays pending.
+    result = collection.bulk_write([
+        UpdateOne({ "_id": d["_id"], "text": d.get("text"), "title": d.get("title"),
+                    "embedding_model": { "$ne": EMBEDDING_MODEL } },
+                  [ { "$set": { "embedding_next": { "$literal": v },
+                                "embedding_next_model": EMBEDDING_MODEL,
+                                "embedding_next_source": SOURCE_FINGERPRINT } } ])
         for d, v in zip(batch, vectors) ])
-    return len(batch)
+    return result.matched_count
 
 
 HAS_SOURCE_TEXT = [ { "text": { "$type": "string", "$ne": "" } },
@@ -121,11 +139,19 @@ def switch_phase(collection):
     # nothing to do). Search is degraded until the rebuilt vector_index is READY.
     try:
         ensure_indexes(collection)
+        staged_fields = [ "embedding_next", "embedding_next_model", "embedding_next_source" ]
+        # publish a staged vector only if the article still has the content it was embedded from
         result = collection.update_many(
-            { "embedding_next_model": EMBEDDING_MODEL },
+            { "embedding_next_model": EMBEDDING_MODEL,
+              "$expr": { "$eq": [ "$embedding_next_source", SOURCE_FINGERPRINT ] } },
             [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
-              { "$unset": [ "embedding_next", "embedding_next_model" ] } ])
+              { "$unset": staged_fields } ])
         print(f"  switched {result.modified_count} documents to the new vectors")
+        # staged vectors of articles changed since they were embedded are discarded, not published
+        outdated = collection.update_many({ "embedding_next_model": EMBEDDING_MODEL },
+                                          { "$unset": { f: "" for f in staged_fields } })
+        if outdated.modified_count:
+            print(f"  discarded {outdated.modified_count} staged vectors of articles changed since")
         # documents with neither text nor title cannot be embedded: drop their old vectors
         # so no stale-dimension embedding remains in the collection
         stale = collection.update_many(
@@ -137,7 +163,8 @@ def switch_phase(collection):
     except Exception:
         print("  switch interrupted: re-run the script to complete it (staged vectors are kept)")
         raise
-    # articles inserted or changed while the migration ran keep what they have; report them
+    # articles inserted or changed while the migration ran keep what they have (staging writes
+    # and the switch are guarded by their content); report the ones still pending
     changed = collection.count_documents(pending_query())
     if changed:
         print(f"  {changed} documents changed during the migration and still need the new "
