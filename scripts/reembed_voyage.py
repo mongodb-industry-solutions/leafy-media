@@ -87,11 +87,14 @@ def flush(collection, batch):
     return len(batch)
 
 
+HAS_SOURCE_TEXT = [ { "text": { "$type": "string", "$ne": "" } },
+                    { "title": { "$type": "string", "$ne": "" } } ]
+
+
 def pending_query():
     return { "embedding_model": { "$ne": EMBEDDING_MODEL },
              "embedding_next_model": { "$ne": EMBEDDING_MODEL },
-             "$or": [ { "text": { "$type": "string", "$ne": "" } },
-                      { "title": { "$type": "string", "$ne": "" } } ] }
+             "$or": HAS_SOURCE_TEXT }
 
 
 def embed_phase(collection):
@@ -123,16 +126,23 @@ def switch_phase(collection):
             [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
               { "$unset": [ "embedding_next", "embedding_next_model" ] } ])
         print(f"  switched {result.modified_count} documents to the new vectors")
-        # documents with neither text nor title could not be embedded: drop their old vectors
+        # documents with neither text nor title cannot be embedded: drop their old vectors
         # so no stale-dimension embedding remains in the collection
         stale = collection.update_many(
-            { "embedding_model": { "$ne": EMBEDDING_MODEL }, "embedding": { "$exists": True } },
+            { "embedding_model": { "$ne": EMBEDDING_MODEL }, "embedding": { "$exists": True },
+              "$nor": HAS_SOURCE_TEXT },
             { "$unset": { "embedding": "" } })
         if stale.modified_count:
             print(f"  removed {stale.modified_count} old embeddings from documents without text or title")
     except Exception:
         print("  switch interrupted: re-run the script to complete it (staged vectors are kept)")
         raise
+    # articles inserted or changed while the migration ran keep what they have; report them
+    changed = collection.count_documents(pending_query())
+    if changed:
+        print(f"  {changed} documents changed during the migration and still need the new "
+              f"embedding: re-run the script to embed them")
+    return changed == 0
 
 
 def wait_ready(collection, timeout=900):
@@ -163,7 +173,7 @@ if not ok:
 
 for name in collections:
     print(f"[{name}] switch")
-    switch_phase(db[name])
+    ok = switch_phase(db[name]) and ok
 for name in collections:
     print(f"[{name}] waiting for search indexes")
     ok = wait_ready(db[name]) and ok
