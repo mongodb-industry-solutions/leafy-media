@@ -14,12 +14,16 @@ I am hosting the webapp on a NetBSD/amd64 machine with 4 GB of RAM, 2 CPUs, and 
 
 Ok, if you still want to get the demo running locally, here's the instructions.
 
-#### Set environment variables to access your OpenAI token and your MongoDB Atlas cluster
+#### Set environment variables to access your OpenAI token, Voyage AI and your MongoDB Atlas cluster
 
 ```
 OPENAI_API_KEY=
+VOYAGE_API_KEY=
 MONGODB_IST_MEDIA="<your connection string>"
 ```
+
+When using a MongoDB AI Gateway (Grove) key as `OPENAI_API_KEY`, also set
+`OPENAI_BASE_URL=https://ai-gateway.corp.mongodb.com/openai/v1`.
 
 #### Install Python 3.11
 
@@ -54,7 +58,7 @@ They have to follow this schema:
 
 The ```embedding``` field is calculated by calling ```leafy.media/scripts/vectorize.py```, the ```keywords``` field is calculated with AI on-the-fly, so can be left alone. Finally, ```visit_count``` and ```read_count``` will be calculated in a later version of the demo from within application code, so these also do not need to be existing in your data model.
 
-A vector index should then be calculated from within the Atlas web interface, using ```cosine``` similarity and ```1536``` dimensions.
+The embeddings are Voyage AI vectors (model ```voyage-4``` by default, overridable with ```VOYAGE_EMBEDDING_MODEL```). A vector index named ```vector_index``` on the ```embedding``` field should then be created from within the Atlas web interface, using ```cosine``` similarity and ```1024``` dimensions (the output size of ```voyage-4```). Alternatively, ```scripts/reembed_voyage.py``` embeds all articles and creates both the ```vector_index``` and the ```fulltext_index``` with the dimensions of the selected model.
 
 #### Start the application:
 

@@ -48,6 +48,9 @@ sidecarContainers:
       # Scheduled content jobs (enabled by default in production)
       - name: ENABLE_CONTENT_JOBS
         value: "true"
+      # OpenAI models via the MongoDB AI Gateway (Grove service key "leafy-media" in OPENAI_API_KEY)
+      - name: OPENAI_BASE_URL
+        value: https://ai-gateway.corp.mongodb.com/openai/v1
       # OpenAI / Azure OpenAI
       - name: OPENAI_API_KEY
         valueFrom:
@@ -70,6 +73,13 @@ sidecarContainers:
           secretKeyRef:
             name: leafy-media
             key: XAI_API_KEY
+      # Amazon Bedrock image generation for article covers (scripts/create_images.py).
+      # Credentials come from IRSA (serviceAccount below); no keys needed.
+      # Set BEDROCK_IMAGE_MODEL to the leafy-media application inference profile ARN for cost tracking.
+      - name: AWS_REGION
+        value: us-east-1
+      - name: BEDROCK_IMAGE_MODEL
+        value: amazon.nova-canvas-v1:0
       # Voyage AI (for embeddings)
       - name: VOYAGE_API_KEY
         valueFrom:
@@ -116,6 +126,13 @@ sidecarContainers:
       requests:
         cpu: 250m
         memory: 512Mi
+
+# IRSA: the pod assumes this IAM role in the IST AWS account (Bedrock access)
+serviceAccount:
+  enabled: true
+  irsa:
+    accountId: "275662791714"
+    roleName: "kanopy-prod-cicd-irsa"
 
 security:
   dataClassification: "Internal"

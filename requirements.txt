@@ -30,6 +30,12 @@ beautifulsoup4==4.14.2
     # via -r requirements.in
 blinker==1.9.0
     # via flask
+boto3==1.44.23
+    # via -r requirements.in
+botocore==1.44.23
+    # via
+    #   boto3
+    #   s3transfer
 certifi==2026.10.23
     # via
     #   httpcore
@@ -105,6 +111,10 @@ jinja2==3.1.6
     # via flask
 jiter==0.11.1
     # via openai
+jmespath==1.1.0
+    # via
+    #   boto3
+    #   botocore
 jsonpatch==1.33
     # via langchain-core
 jsonpointer==3.0.0
@@ -237,6 +247,8 @@ requests-toolbelt==1.0.0
     # via
     #   cloudscraper
     #   langsmith
+s3transfer==0.19.3
+    # via boto3
 sgmllib3k==1.0.0
     # via feedparser
 shellingham==1.5.4
