@@ -141,17 +141,20 @@ def switch_phase(collection):
         ensure_indexes(collection)
         staged_fields = [ "embedding_next", "embedding_next_model", "embedding_next_source" ]
         # publish a staged vector only if the article still has the content it was embedded from
+        # and has not received a current embedding meanwhile (e.g. from vectorize.py)
         result = collection.update_many(
             { "embedding_next_model": EMBEDDING_MODEL,
+              "embedding_model": { "$ne": EMBEDDING_MODEL },
               "$expr": { "$eq": [ "$embedding_next_source", SOURCE_FINGERPRINT ] } },
             [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
               { "$unset": staged_fields } ])
         print(f"  switched {result.modified_count} documents to the new vectors")
-        # staged vectors of articles changed since they were embedded are discarded, not published
+        # staged vectors of articles changed or re-embedded since are discarded, not published
         outdated = collection.update_many({ "embedding_next_model": EMBEDDING_MODEL },
                                           { "$unset": { f: "" for f in staged_fields } })
         if outdated.modified_count:
-            print(f"  discarded {outdated.modified_count} staged vectors of articles changed since")
+            print(f"  discarded {outdated.modified_count} staged vectors of articles changed or "
+                  f"re-embedded since")
         # documents with neither text nor title cannot be embedded: drop their old vectors
         # so no stale-dimension embedding remains in the collection
         stale = collection.update_many(
