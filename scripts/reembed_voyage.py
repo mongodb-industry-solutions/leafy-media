@@ -9,7 +9,10 @@
 #   1. embed:  new vectors are written to "embedding_next" only; "embedding" and the indexes
 #              are untouched, so a failed Voyage call just stops the run (re-run to resume).
 #   2. switch: only when every document has its new vector, the indexes are aligned and the
-#              new vectors are moved into "embedding" by a single server-side update.
+#              new vectors are moved into "embedding" by a single server-side update. An
+#              interrupted switch is completed by re-running the script. Search is degraded
+#              while Atlas rebuilds vector_index for the new dimensions.
+# Articles without text are embedded by title; articles with neither lose their old vector.
 # Safe to re-run: documents already on EMBEDDING_MODEL (field "embedding_model") are skipped.
 # Exits non-zero when a phase is incomplete or the indexes do not become queryable.
 #
@@ -69,8 +72,12 @@ def ensure_indexes(collection):
         print("  created fulltext_index")
 
 
+def source_text(doc):
+    return doc.get('text') or doc.get('title')  # articles without text are embedded by title
+
+
 def flush(collection, batch):
-    texts = [ d['text'] for d in batch ]
+    texts = [ source_text(d) for d in batch ]
     vectors = voyage.embed(texts, model=EMBEDDING_MODEL, input_type="document",
                            truncation=True).embeddings
     collection.bulk_write([
@@ -83,16 +90,17 @@ def flush(collection, batch):
 def pending_query():
     return { "embedding_model": { "$ne": EMBEDDING_MODEL },
              "embedding_next_model": { "$ne": EMBEDDING_MODEL },
-             "text": { "$type": "string", "$ne": "" } }
+             "$or": [ { "text": { "$type": "string", "$ne": "" } },
+                      { "title": { "$type": "string", "$ne": "" } } ] }
 
 
 def embed_phase(collection):
     todo = collection.count_documents(pending_query())
     print(f"  {todo} documents to embed with {EMBEDDING_MODEL} ({DIMENSIONS} dims)")
     done, batch, chars, started = 0, [], 0, time.time()
-    for doc in collection.find(pending_query(), { "text": 1 }).batch_size(200):
+    for doc in collection.find(pending_query(), { "text": 1, "title": 1 }).batch_size(200):
         batch.append(doc)
-        chars += len(doc['text'])
+        chars += len(source_text(doc))
         if len(batch) >= MAX_DOCS_PER_BATCH or chars >= MAX_CHARS_PER_BATCH:
             done += flush(collection, batch)
             batch, chars = [], 0
@@ -105,12 +113,26 @@ def embed_phase(collection):
 
 
 def switch_phase(collection):
-    ensure_indexes(collection)
-    result = collection.update_many(
-        { "embedding_next_model": EMBEDDING_MODEL },
-        [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
-          { "$unset": [ "embedding_next", "embedding_next_model" ] } ])
-    print(f"  switched {result.modified_count} documents to the new vectors")
+    # No external calls here. If the run stops part-way, the staged vectors remain in
+    # "embedding_next" and re-running the script completes the switch (the embed phase finds
+    # nothing to do). Search is degraded until the rebuilt vector_index is READY.
+    try:
+        ensure_indexes(collection)
+        result = collection.update_many(
+            { "embedding_next_model": EMBEDDING_MODEL },
+            [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
+              { "$unset": [ "embedding_next", "embedding_next_model" ] } ])
+        print(f"  switched {result.modified_count} documents to the new vectors")
+        # documents with neither text nor title could not be embedded: drop their old vectors
+        # so no stale-dimension embedding remains in the collection
+        stale = collection.update_many(
+            { "embedding_model": { "$ne": EMBEDDING_MODEL }, "embedding": { "$exists": True } },
+            { "$unset": { "embedding": "" } })
+        if stale.modified_count:
+            print(f"  removed {stale.modified_count} old embeddings from documents without text or title")
+    except Exception:
+        print("  switch interrupted: re-run the script to complete it (staged vectors are kept)")
+        raise
 
 
 def wait_ready(collection, timeout=900):

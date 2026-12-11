@@ -36,7 +36,7 @@ try:
         if i % 50 == 0:
             print("\n" + str(i))
         try:
-            embedding = generate_embedding(doc['text'])
+            embedding = generate_embedding(doc.get('text') or doc['title'])  # same rule as reembed_voyage.py
         except Exception as e:
             # keep the article: it has no "embedding" yet, so the next run retries it
             failed += 1
