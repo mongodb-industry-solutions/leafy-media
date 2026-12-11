@@ -905,8 +905,11 @@ def index():
                     section = "_all"
             else:
                 user = mongo.db.users.find_one({ "username" : session['user']})
-                if 'articles_visited' in user:
-                    read_vectors = get_embeddings(user["articles_visited"])
+                # visited articles still waiting for an embedding (vectorize.py retries them) are
+                # skipped; with none embedded, fall back to the chronological feed below
+                read_vectors = get_embeddings(user["articles_visited"]) \
+                    if 'articles_visited' in user else []
+                if read_vectors:
                     user_vector = np.mean(read_vectors, axis=0).tolist()
                     pipeline = [
                         {
