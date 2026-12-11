@@ -2,9 +2,16 @@
 # One-off migration: re-embed all news articles with Voyage AI and align the search indexes.
 #
 # Replaces the OpenAI text-embedding-ada-002 vectors (1536 dims) in the "embedding" field with
-# Voyage AI vectors (1024 dims), points "vector_index" at the new dimensions and creates any
-# missing "vector_index" / "fulltext_index". Safe to re-run: documents already embedded with
-# EMBEDDING_MODEL (tracked in the "embedding_model" field) are skipped.
+# Voyage AI vectors and points "vector_index" at the new dimensions (derived from the model).
+# Also creates any missing "vector_index" / "fulltext_index".
+#
+# Runs in two phases so that a failure never leaves search half-migrated:
+#   1. embed:  new vectors are written to "embedding_next" only; "embedding" and the indexes
+#              are untouched, so a failed Voyage call just stops the run (re-run to resume).
+#   2. switch: only when every document has its new vector, the indexes are aligned and the
+#              new vectors are moved into "embedding" by a single server-side update.
+# Safe to re-run: documents already on EMBEDDING_MODEL (field "embedding_model") are skipped.
+# Exits non-zero when a phase is incomplete or the indexes do not become queryable.
 #
 # Usage (inside the Flask container, which has MONGODB_IST_MEDIA and VOYAGE_API_KEY set):
 #   python scripts/reembed_voyage.py                 # news and business_news
@@ -16,14 +23,10 @@ from pymongo.operations import SearchIndexModel
 import os, sys, time, voyageai
 
 EMBEDDING_MODEL = os.environ.get('VOYAGE_EMBEDDING_MODEL', 'voyage-4')
-DIMENSIONS = 1024
 MAX_DOCS_PER_BATCH = 64
 MAX_CHARS_PER_BATCH = 300_000   # ~75k tokens, well below the per-request token limit
+INDEX_NAMES = ('vector_index', 'fulltext_index')
 
-VECTOR_INDEX = {
-    "fields": [ { "type": "vector", "path": "embedding",
-                  "numDimensions": DIMENSIONS, "similarity": "cosine" } ]
-}
 FULLTEXT_INDEX = {
     "mappings": { "dynamic": True,
                   "fields": { "keywords": { "type": "string" },
@@ -35,6 +38,14 @@ client = MongoClient(os.environ['MONGODB_IST_MEDIA'])
 db_name = os.environ.get('MONGODB_DB_NAME') or client.get_default_database().name
 db = client[db_name]
 voyage = voyageai.Client(max_retries=5)  # reads VOYAGE_API_KEY
+
+# the index must match whatever the selected model returns
+DIMENSIONS = len(voyage.embed(["dimension probe"], model=EMBEDDING_MODEL,
+                              input_type="document").embeddings[0])
+VECTOR_INDEX = {
+    "fields": [ { "type": "vector", "path": "embedding",
+                  "numDimensions": DIMENSIONS, "similarity": "cosine" } ]
+}
 
 
 def ensure_indexes(collection):
@@ -64,18 +75,22 @@ def flush(collection, batch):
                            truncation=True).embeddings
     collection.bulk_write([
         UpdateOne({ "_id": d["_id"] },
-                  { "$set": { "embedding": v, "embedding_model": EMBEDDING_MODEL } })
+                  { "$set": { "embedding_next": v, "embedding_next_model": EMBEDDING_MODEL } })
         for d, v in zip(batch, vectors) ])
     return len(batch)
 
 
-def reembed(collection):
-    query = { "embedding_model": { "$ne": EMBEDDING_MODEL },
-              "text": { "$type": "string", "$ne": "" } }
-    todo = collection.count_documents(query)
-    print(f"  {todo} documents to embed with {EMBEDDING_MODEL}")
+def pending_query():
+    return { "embedding_model": { "$ne": EMBEDDING_MODEL },
+             "embedding_next_model": { "$ne": EMBEDDING_MODEL },
+             "text": { "$type": "string", "$ne": "" } }
+
+
+def embed_phase(collection):
+    todo = collection.count_documents(pending_query())
+    print(f"  {todo} documents to embed with {EMBEDDING_MODEL} ({DIMENSIONS} dims)")
     done, batch, chars, started = 0, [], 0, time.time()
-    for doc in collection.find(query, { "text": 1 }).batch_size(200):
+    for doc in collection.find(pending_query(), { "text": 1 }).batch_size(200):
         batch.append(doc)
         chars += len(doc['text'])
         if len(batch) >= MAX_DOCS_PER_BATCH or chars >= MAX_CHARS_PER_BATCH:
@@ -86,15 +101,25 @@ def reembed(collection):
     if batch:
         done += flush(collection, batch)
     print(f"  {done}/{todo} embedded in {time.time() - started:.0f}s")
+    return collection.count_documents(pending_query()) == 0
+
+
+def switch_phase(collection):
+    ensure_indexes(collection)
+    result = collection.update_many(
+        { "embedding_next_model": EMBEDDING_MODEL },
+        [ { "$set": { "embedding": "$embedding_next", "embedding_model": "$embedding_next_model" } },
+          { "$unset": [ "embedding_next", "embedding_next_model" ] } ])
+    print(f"  switched {result.modified_count} documents to the new vectors")
 
 
 def wait_ready(collection, timeout=900):
-    deadline = time.time() + timeout
+    deadline, status = time.time() + timeout, {}
     while time.time() < deadline:
         status = { i['name']: (i.get('status'), i.get('queryable'))
-                   for i in collection.list_search_indexes()
-                   if i['name'] in ('vector_index', 'fulltext_index') }
-        if all(s == 'READY' and q for s, q in status.values()):
+                   for i in collection.list_search_indexes() if i['name'] in INDEX_NAMES }
+        if (all(name in status for name in INDEX_NAMES)
+                and all(s == 'READY' and q for s, q in status.values())):
             print(f"  indexes ready: {status}")
             return True
         time.sleep(15)
@@ -104,10 +129,20 @@ def wait_ready(collection, timeout=900):
 
 collections = sys.argv[1:] or [ 'news', 'business_news' ]
 print(f"Database {db_name}, model {EMBEDDING_MODEL}, collections {collections}")
+
+ok = True
 for name in collections:
-    print(f"[{name}]")
-    ensure_indexes(db[name])
-    reembed(db[name])
+    print(f"[{name}] embed")
+    if not embed_phase(db[name]):
+        print(f"[{name}] some documents were not embedded; re-run to resume (nothing switched)")
+        ok = False
+if not ok:
+    sys.exit(1)
+
+for name in collections:
+    print(f"[{name}] switch")
+    switch_phase(db[name])
 for name in collections:
     print(f"[{name}] waiting for search indexes")
-    wait_ready(db[name])
+    ok = wait_ready(db[name]) and ok
+sys.exit(0 if ok else 1)

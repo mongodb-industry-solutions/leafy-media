@@ -13,7 +13,8 @@
 #   3. Similar article         - reuse the image of the closest published article
 #                                (Voyage AI embedding + Atlas Vector Search on "vector_index")
 #   4. Placeholder             - a generic Leafy Media image
-# The source is recorded in the article's "image_source" field.
+# The source is recorded in the article's "image_source" field ("existing" when an image file
+# from an earlier run is reused and its original source is no longer known).
 #
 # Usage:
 #   python create_images.py                # process news_incoming
@@ -203,7 +204,11 @@ try:
             print("k", end="", flush=True)
             continue
         path = os.path.join(images_dir, doc['uuid'] + '.webp')
-        if os.path.exists(path):  # image made by an earlier run that did not publish the article
+        if os.path.exists(path):
+            # image made by an earlier run that did not publish the article; news_collect.py
+            # re-inserts incoming articles each run, so the original source may be lost
+            if not doc.get('image_source'):
+                incoming.update_one({ "_id": doc["_id"] }, { "$set": { "image_source": "existing" } })
             print("i", end="", flush=True)
             continue
         result = create_image(doc, path) or "none"
